@@ -13,11 +13,16 @@ LinkingTo:
     Rcpp,
     RcppArmadillo,
     RcppGSL
-Imports: 
+Imports:
     Rcpp,
     RcppArmadillo,
     RcppGSL,
-    Seurat
+    Seurat,
+    spdep,
+    PottsUtils,
+    mclust,
+    label.switching,
+    LaplacesDemon
 Depends: 
     R (>= 3.5)
 LazyData: true

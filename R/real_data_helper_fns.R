@@ -75,6 +75,29 @@ common.Wcheckformat <- function(W)
 
 
 
+# builds the same triplet/begfin structure as common.Wcheckformat(), directly
+# from an spdep 'nb' neighbor list, without ever materializing a dense matrix
+common.Wcheckformat_from_nb <- function(nb_obj)
+{
+  n <- length(nb_obj)
+  n.neighbours <- lengths(nb_obj)
+  if (min(n.neighbours) == 0) stop("W has some areas with no neighbours (one of the row sums equals zero).", call.=FALSE)
+
+  row_idx <- rep(seq_len(n), n.neighbours)
+  col_idx <- unlist(nb_obj, use.names = FALSE)
+  W.triplet <- cbind(row_idx, col_idx, rep(1, length(col_idx)))
+
+  n.triplet <- nrow(W.triplet)
+  W.triplet.sum <- n.neighbours
+
+  W.begfin <- cbind(c(1, cumsum(n.neighbours[-n])+1), cumsum(n.neighbours))
+
+  results <- list(W.triplet=W.triplet, n.triplet=n.triplet, W.triplet.sum=W.triplet.sum, n.neighbours=n.neighbours, W.begfin=W.begfin, n=n)
+  return(results)
+}
+
+
+
 # For Model Diagnostics
 
 # Diagnosing estimation performance by examining the MCMC draws

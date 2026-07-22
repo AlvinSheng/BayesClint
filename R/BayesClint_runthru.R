@@ -185,22 +185,16 @@ BayesClint_run <- function(dataList, info, C, K, r, nbrsample, burnin, probvarse
     as.matrix(info.i[, 1:2])
   }) # a list of spatial coordinates matrices
 
-  W_list <- list()
-  for (m in 1:Np) {
-
-    knn_obj <- spdep::knearneigh(xy[[m]], k = 4) # at least 4 neighbors
-    nb_obj <- spdep::knn2nb(knn_obj, sym = T)
-    W_list[[m]] <- (spdep::nb2mat(nb_obj) != 0)*1
-
-  }
-
   Wtriplet_list <- vector(mode = "list", length = Np)
   Wbegfin_list <- vector(mode = "list", length = Np)
   edges_list <- vector(mode = "list", length = Np)
 
   for (m in 1:Np) {
-    W <- W_list[[m]]
-    W.quants <- common.Wcheckformat(W)
+
+    knn_obj <- spdep::knearneigh(xy[[m]], k = 4) # at least 4 neighbors
+    nb_obj <- spdep::knn2nb(knn_obj, sym = T)
+    W.quants <- common.Wcheckformat_from_nb(nb_obj)
+
     Wtriplet_list[[m]] <- W.quants$W.triplet
     Wbegfin_list[[m]] <- W.quants$W.begfin
 
