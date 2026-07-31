@@ -14,7 +14,8 @@ BayesClint_run(
   burnin,
   probvarsel,
   nc_quant_list = NULL,
-  chainNbr = 1
+  chainNbr = 1,
+  init = NULL
 )
 }
 \arguments{
@@ -41,6 +42,20 @@ through this argument to skip this computationally intensive step. However, if t
 BayesClint_run will compute it and return it as one of the outputs.}
 
 \item{chainNbr}{MCMC chain number. The default is 1 for one MCMC number 1. If you want to run N multiple MCMC chains, make a loop in R as for(i in 1:N) BayesClint_run(..., chainNbr=i)}
+
+\item{init}{Optional named list of user-supplied initial values for the MCMC parameters, for any subset
+of: \code{mu} (r x C matrix), \code{Sigma} (r x r symmetric positive-definite matrix), \code{zeta} (list of length Np of
+integer vectors of cell-type labels in 1:C, one per tissue section, matching each section's number of
+cells), \code{kappa} (list of length Np of integer vectors of spatial-domain labels in 1:K), \code{theta} (C x K
+matrix, nonnegative, columns summing to 1), \code{beta} (length-Np numeric vector of Potts smoothness
+parameters), \code{U} (list of length Np of n_m x r numeric matrices of latent factor scores), \code{A} (r x P
+numeric matrix of factor loadings), \code{rhoest} (length-r logical/0-1 vector of component-selection
+indicators), \code{Gam} (P x r logical/0-1 matrix of gene-within-component selection indicators), \code{ups2}
+(Np x P matrix of strictly positive per-section per-gene error variances). Any element that is NULL or
+omitted uses the same default initialization BayesClint_run has always used (random draws or fixed
+constants); \code{init = NULL} (the default) reproduces prior behavior exactly. \code{A}, \code{rhoest}, and \code{Gam} are
+drawn jointly in the underlying model (a spike-and-slab prior on the factor loadings) and must be
+supplied together (all three or none).}
 }
 \value{
 Returns the list of MCMC results from the BayesClint algorithm, and optionally the intermediary data file nc_quant_list. The elements of the list are described below.

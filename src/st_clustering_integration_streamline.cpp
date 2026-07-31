@@ -591,12 +591,35 @@ void fillPtrArrayFromArma(double** dest, const arma::mat& A) {
 
 
 
+// Local helper for the optional user-supplied `U` initial value (mcmcfn-only; not shared via
+// header.h/utils.h, since those are also #include'd by the sibling st_clustering_integration.cpp).
+// Converts an R list of Np per-section n[m] x r matrices into the double*** raw-pointer structure
+// the rest of mcmcfn already uses for U.
+static double*** listToU(const Rcpp::List& U_list, const arma::vec& n, int r, int Np) {
+  double*** U = static_cast<double***>(malloc(Np * sizeof(double**)));
+  for (int m = 0; m < Np; m++) {
+    Rcpp::NumericMatrix Um = U_list[m];
+    U[m] = dmatrix(0, n[m]-1, 0, r-1);
+    for (int i = 0; i < n[m]; i++) {
+      for (int l = 0; l < r; l++) {
+        U[m][i][l] = Um(i, l);
+      }
+    }
+  }
+  return U;
+}
+
 // [[Rcpp::export]]
 Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int IndVar, int nbrsample, // nbrsample=n_iter-n_burnin
-                  int burninsample, arma::vec CompoSelMean, arma::vec VarSelMean, arma::vec VarSelMeanGlobal, arma::vec priorcompsel, double probvarsel, 
-                  int C, arma::mat EstMat1, arma::mat EstMat2, arma::field<arma::ivec> EstIMat1, 
-                  int K, arma::field<arma::ivec> EstIMat2, arma::mat EstMat3, arma::field<arma::imat> Wtriplet_list, arma::field<arma::imat> Wbegfin_list, arma::vec beta, arma::mat interp_coef_mat, 
-                  int chainNbr, bool streamline = true) {
+                  int burninsample, arma::vec CompoSelMean, arma::vec VarSelMean, arma::vec VarSelMeanGlobal, arma::vec priorcompsel, double probvarsel,
+                  int C, arma::mat EstMat1, arma::mat EstMat2, arma::field<arma::ivec> EstIMat1,
+                  int K, arma::field<arma::ivec> EstIMat2, arma::mat EstMat3, arma::field<arma::imat> Wtriplet_list, arma::field<arma::imat> Wbegfin_list, arma::vec beta, arma::mat interp_coef_mat,
+                  int chainNbr, bool streamline = true,
+                  Rcpp::Nullable<Rcpp::List> U_init = R_NilValue,
+                  Rcpp::Nullable<Rcpp::NumericMatrix> A_init = R_NilValue,
+                  Rcpp::Nullable<Rcpp::LogicalVector> rhoest_init = R_NilValue,
+                  Rcpp::Nullable<Rcpp::LogicalMatrix> Gam_init = R_NilValue,
+                  Rcpp::Nullable<Rcpp::NumericMatrix> ups2_init = R_NilValue) {
   
   int i,l,j,c,k;
   int m;
@@ -633,12 +656,17 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
   // the components that would need to be corrected per-iteration (as already done for kappa/mu via
   // ECR-ITERATIVE-1) before averaging would mean anything. Removed as dead computation; a statistically
   // valid posterior mean of U would need the full per-iteration trace plus that correction, not this.
-  double ***U= static_cast<double***>(malloc(Np*sizeof(double **)));
-  for (m=0;m<Np;m++){
-    U[m]=dmatrix(0,n[m]-1,0,r-1);
-    for (i=0;i<n[m];i++){
-      for (l=0;l<r;l++){
-        U[m][i][l]=gsl_ran_ugaussian(rr);
+  double ***U;
+  if (U_init.isNotNull()) {
+    U = listToU(Rcpp::List(U_init), n, r, Np);
+  } else {
+    U= static_cast<double***>(malloc(Np*sizeof(double **)));
+    for (m=0;m<Np;m++){
+      U[m]=dmatrix(0,n[m]-1,0,r-1);
+      for (i=0;i<n[m];i++){
+        for (l=0;l<r;l++){
+          U[m][i][l]=gsl_ran_ugaussian(rr);
+        }
       }
     }
   }
@@ -680,40 +708,61 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
   double ** Tau= dmatrix(0,r-1,0,P-1); // bypass parameter
   double * s2= static_cast<double*>(malloc(P*sizeof(double))); // bypass parameter
   
+  bool A_Gam_rho_supplied = A_init.isNotNull() && rhoest_init.isNotNull() && Gam_init.isNotNull();
+  Rcpp::NumericMatrix A_user; Rcpp::LogicalVector rhoest_user; Rcpp::LogicalMatrix Gam_user;
+  if (A_Gam_rho_supplied) {
+    A_user = Rcpp::NumericMatrix(A_init);
+    rhoest_user = Rcpp::LogicalVector(rhoest_init);
+    Gam_user = Rcpp::LogicalMatrix(Gam_init);
+  }
+
   for (l=0;l<r;l++){
     rhomean[l]=0;
     for (j=0;j<P;j++) Gammean[j][l]=0;
-    
-    double  uni=gsl_ran_flat (rr, 0, 1);
-    
-    if (uni<0.5) {
-      rhoest[l]=1;
+
+    if (A_Gam_rho_supplied) {
+      rhoest[l] = rhoest_user[l];
       for (j=0;j<P;j++){
-        if (gsl_ran_flat (rr, 0, 1)<qv[l]) {
-          Gam[j][l]=1;A(l, j)=0.01;
-        } else {
+        Gam[j][l] = Gam_user(j, l);
+        A(l, j) = A_user(l, j);
+      }
+    } else {
+      double  uni=gsl_ran_flat (rr, 0, 1);
+
+      if (uni<0.5) {
+        rhoest[l]=1;
+        for (j=0;j<P;j++){
+          if (gsl_ran_flat (rr, 0, 1)<qv[l]) {
+            Gam[j][l]=1;A(l, j)=0.01;
+          } else {
+            Gam[j][l]=0;A(l, j)=0;
+          }
+        }
+      } else {
+        rhoest[l]=0;
+        for (j=0;j<P;j++) {
           Gam[j][l]=0;A(l, j)=0;
         }
       }
-    } else {
-      rhoest[l]=0;
-      for (j=0;j<P;j++) {
-        Gam[j][l]=0;A(l, j)=0;
-      }
     }
-    
+
     for (j=0;j<P;j++){
       Tau[l][j]=1; // Setting the bypass parameters Tau (i.e., parameters left over from BIP code, which are kept in order to use the SampleGammaRho function)
     }
-    
+
   }
   
+  bool ups2_supplied = ups2_init.isNotNull();
+  Rcpp::NumericMatrix ups2_user;
+  if (ups2_supplied) ups2_user = Rcpp::NumericMatrix(ups2_init);
+
   for (j=0;j<P;j++) {
     loggauss[j]=0;
     quadForm[j]=Gamvs[j]=0;
     s2[j]=1; // Setting the bypass parameters s2 (i.e., parameters left over from BIP code, which are kept in order to use the SampleGammaRho function)
     for (m=0;m<Np;m++) {
-      ups2(m,j)=0.1; ups2Mean(m,j)=0;
+      ups2(m,j) = ups2_supplied ? ups2_user(m,j) : 0.1;
+      ups2Mean(m,j)=0;
     }
   }
   

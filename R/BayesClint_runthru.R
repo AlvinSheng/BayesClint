@@ -110,6 +110,16 @@ BayesClint_preprocess <- function(cnts, info, cutoff_sample = 100, cutoff_featur
 
 
 
+# Internal helper for BayesClint_run's `init` argument validation: checks that x is a numeric
+# matrix of the expected dimension, stopping with an informative message if not.
+.bayesclint_check_matrix_dim <- function(x, nrow, ncol, name) {
+  if (!is.matrix(x) || !is.numeric(x) || !all(dim(x) == c(nrow, ncol))) {
+    stop(sprintf("`init$%s` must be a numeric matrix of dimension %d x %d.", name, nrow, ncol))
+  }
+}
+
+
+
 #' Running the BayesClint MCMC algorithm
 #'
 #' This function performs the Markov Chain Monte Carlo sampling for the BayesClint model.
@@ -131,6 +141,19 @@ BayesClint_preprocess <- function(cnts, info, cutoff_sample = 100, cutoff_featur
 #' through this argument to skip this computationally intensive step. However, if the nc_quant_list argument is set to NULL,
 #' BayesClint_run will compute it and return it as one of the outputs.
 #' @param chainNbr MCMC chain number. The default is 1 for one MCMC number 1. If you want to run N multiple MCMC chains, make a loop in R as for(i in 1:N) BayesClint_run(..., chainNbr=i)
+#' @param init Optional named list of user-supplied initial values for the MCMC parameters, for any subset
+#' of: `mu` (r x C matrix), `Sigma` (r x r symmetric positive-definite matrix), `zeta` (list of length Np of
+#' integer vectors of cell-type labels in 1:C, one per tissue section, matching each section's number of
+#' cells), `kappa` (list of length Np of integer vectors of spatial-domain labels in 1:K), `theta` (C x K
+#' matrix, nonnegative, columns summing to 1), `beta` (length-Np numeric vector of Potts smoothness
+#' parameters), `U` (list of length Np of n_m x r numeric matrices of latent factor scores), `A` (r x P
+#' numeric matrix of factor loadings), `rhoest` (length-r logical/0-1 vector of component-selection
+#' indicators), `Gam` (P x r logical/0-1 matrix of gene-within-component selection indicators), `ups2`
+#' (Np x P matrix of strictly positive per-section per-gene error variances). Any element that is NULL or
+#' omitted uses the same default initialization BayesClint_run has always used (random draws or fixed
+#' constants); `init = NULL` (the default) reproduces prior behavior exactly. `A`, `rhoest`, and `Gam` are
+#' drawn jointly in the underlying model (a spike-and-slab prior on the factor loadings) and must be
+#' supplied together (all three or none).
 #' @returns Returns the list of MCMC results from the BayesClint algorithm, and optionally the intermediary data file nc_quant_list. The elements of the list are described below.
 #' \item{VarSelMean}{A row-vectorized, P (number of genes) by r matrix of the posterior probabilities of inclusion for each gene, within each component.}
 #' \item{VarSelMeanGlobal}{A length-P vector of the posterior probabilities of inclusion for the genes across components.}
@@ -164,7 +187,7 @@ BayesClint_preprocess <- function(cnts, info, cutoff_sample = 100, cutoff_featur
 #' true_kappa <- do.call("c", lapply(preprocess_results$info, function(section) section$z))
 #' mclust::adjustedRandIndex(true_kappa, do.call("c", postprocess_results$kappa_est))
 #' @references Sheng, A., Chekouo, T., Safo, S. E. (2026). BayesClint: Bayesian multi-scale clustering and multi-sample integration with feature selection for spatial transcriptomics data.
-BayesClint_run <- function(dataList, info, C, K, r, nbrsample, burnin, probvarsel, nc_quant_list = NULL, chainNbr = 1) {
+BayesClint_run <- function(dataList, info, C, K, r, nbrsample, burnin, probvarsel, nc_quant_list = NULL, chainNbr = 1, init = NULL) {
 
   Np <- length(dataList)
 
@@ -263,25 +286,172 @@ BayesClint_run <- function(dataList, info, C, K, r, nbrsample, burnin, probvarse
 
 
 
-  ptm <- proc.time()[3]
+  # Validate and assemble user-supplied initial values, falling back to the existing default
+  # initialization (random draws / fixed constants) for any element that's NULL or omitted ----
+  allowed_init_names <- c("mu", "Sigma", "zeta", "kappa", "theta", "beta",
+                          "U", "A", "rhoest", "Gam", "ups2")
 
-  EstIMat1 <- vector(mode = "list", length = Np)
-  EstIMat2 <- vector(mode = "list", length = Np)
-  for (i in 1:Np) {
-    EstIMat1[[i]] <- sample(1:C, size = n[i], replace = T)
-    EstIMat2[[i]] <- sample(1:K, size = n[i], replace = T)
+  if (!is.null(init)) {
+    if (!is.list(init) || (length(init) > 0 && is.null(names(init)))) {
+      stop("`init` must be a named list (or NULL). See ?BayesClint_run for its expected elements.")
+    }
+    unknown <- setdiff(names(init), allowed_init_names)
+    if (length(unknown) > 0) {
+      stop(sprintf("Unrecognized element(s) in `init`: %s. Allowed elements are: %s.",
+                  paste(unknown, collapse = ", "), paste(allowed_init_names, collapse = ", ")))
+    }
   }
+  get_init <- function(nm) if (is.null(init)) NULL else init[[nm]]
+
+  # mu (r x C)
+  mu_init <- get_init("mu")
+  if (is.null(mu_init)) {
+    EstMat1 <- matrix(rnorm(r*C), nrow = r, ncol = C)
+  } else {
+    .bayesclint_check_matrix_dim(mu_init, r, C, "mu")
+    EstMat1 <- mu_init
+  }
+
+  # Sigma (r x r), symmetric positive-definite
+  Sigma_init <- get_init("Sigma")
+  if (is.null(Sigma_init)) {
+    EstMat2 <- diag(r)
+  } else {
+    .bayesclint_check_matrix_dim(Sigma_init, r, r, "Sigma")
+    if (max(abs(Sigma_init - t(Sigma_init))) > 1e-8) {
+      stop("`init$Sigma` must be symmetric.")
+    }
+    if (inherits(try(chol(Sigma_init), silent = TRUE), "try-error")) {
+      stop("`init$Sigma` must be positive definite (Cholesky decomposition failed).")
+    }
+    EstMat2 <- Sigma_init
+  }
+
+  # zeta (list of Np integer vectors, values in 1:C, length n[i])
+  zeta_init <- get_init("zeta")
+  if (is.null(zeta_init)) {
+    EstIMat1 <- lapply(1:Np, function(i) sample(1:C, size = n[i], replace = TRUE))
+  } else {
+    if (!is.list(zeta_init) || length(zeta_init) != Np) {
+      stop(sprintf("`init$zeta` must be a list of length Np (%d), one label vector per tissue section.", Np))
+    }
+    for (i in 1:Np) {
+      if (length(zeta_init[[i]]) != n[i]) {
+        stop(sprintf("`init$zeta[[%d]]` must have length %d (the number of cells in section %d).", i, n[i], i))
+      }
+      if (!all(zeta_init[[i]] %in% 1:C)) {
+        stop(sprintf("`init$zeta[[%d]]` must contain only integer labels in 1:C (C = %d).", i, C))
+      }
+    }
+    EstIMat1 <- lapply(zeta_init, as.integer)
+  }
+
+  # kappa (list of Np integer vectors, values in 1:K, length n[i])
+  kappa_init <- get_init("kappa")
+  if (is.null(kappa_init)) {
+    EstIMat2 <- lapply(1:Np, function(i) sample(1:K, size = n[i], replace = TRUE))
+  } else {
+    if (!is.list(kappa_init) || length(kappa_init) != Np) {
+      stop(sprintf("`init$kappa` must be a list of length Np (%d), one label vector per tissue section.", Np))
+    }
+    for (i in 1:Np) {
+      if (length(kappa_init[[i]]) != n[i]) {
+        stop(sprintf("`init$kappa[[%d]]` must have length %d (the number of cells in section %d).", i, n[i], i))
+      }
+      if (!all(kappa_init[[i]] %in% 1:K)) {
+        stop(sprintf("`init$kappa[[%d]]` must contain only integer labels in 1:K (K = %d).", i, K))
+      }
+    }
+    EstIMat2 <- lapply(kappa_init, as.integer)
+  }
+
+  # theta (C x K), nonnegative, columns summing to 1
+  theta_init <- get_init("theta")
+  if (is.null(theta_init)) {
+    EstMat3 <- matrix(runif(C*K), nrow = C, ncol = K)
+  } else {
+    .bayesclint_check_matrix_dim(theta_init, C, K, "theta")
+    if (any(theta_init < 0)) {
+      stop("`init$theta` must be nonnegative.")
+    }
+    if (max(abs(colSums(theta_init) - 1)) > 1e-8) {
+      stop("`init$theta`'s columns must each sum to 1 (theta[, k] is a probability distribution over cell types for spatial domain k).")
+    }
+    EstMat3 <- theta_init
+  }
+
+  # beta (length Np)
+  beta_init <- get_init("beta")
+  if (is.null(beta_init)) {
+    beta_vec <- rep(1, Np)
+  } else {
+    if (length(beta_init) != Np) {
+      stop(sprintf("`init$beta` must have length Np (%d).", Np))
+    }
+    beta_vec <- as.double(beta_init)
+  }
+
+  # U (list of Np matrices, n[i] x r) -- passed through to mcmcfn's U_init argument
+  U_init <- get_init("U")
+  if (!is.null(U_init)) {
+    if (!is.list(U_init) || length(U_init) != Np) {
+      stop(sprintf("`init$U` must be a list of length Np (%d), one n_m x r matrix per section.", Np))
+    }
+    for (i in 1:Np) {
+      .bayesclint_check_matrix_dim(U_init[[i]], n[i], r, sprintf("U[[%d]]", i))
+    }
+  }
+
+  # A / rhoest / Gam -- jointly drawn (spike-and-slab) in the underlying model, so these must be
+  # supplied together (all three or none), passed through to mcmcfn's A_init/rhoest_init/Gam_init
+  A_init <- get_init("A"); rhoest_init <- get_init("rhoest"); Gam_init <- get_init("Gam")
+  supplied_coupled <- c(!is.null(A_init), !is.null(rhoest_init), !is.null(Gam_init))
+  if (any(supplied_coupled) && !all(supplied_coupled)) {
+    stop("`init$A`, `init$rhoest`, and `init$Gam` are jointly drawn in the underlying model and must be supplied together (all three or none).")
+  }
+  if (all(supplied_coupled)) {
+    .bayesclint_check_matrix_dim(A_init, r, P, "A")
+    if (length(rhoest_init) != r) {
+      stop(sprintf("`init$rhoest` must have length r (%d).", r))
+    }
+    if (!is.matrix(Gam_init) || !all(dim(Gam_init) == c(P, r))) {
+      stop(sprintf("`init$Gam` must be a matrix of dimension P x r (%d x %d).", P, r))
+    }
+    rhoest_init <- as.logical(rhoest_init)
+    Gam_init <- matrix(as.logical(Gam_init), nrow = P, ncol = r)
+    for (l in 1:r) {
+      if (!rhoest_init[l] && (any(Gam_init[, l]) || any(A_init[l, ] != 0))) {
+        stop(sprintf("`init$rhoest[%d]` is FALSE but `init$Gam[,%d]` or `init$A[%d,]` has nonzero entries.", l, l, l))
+      }
+      if (any(A_init[l, !Gam_init[, l]] != 0)) {
+        stop(sprintf("`init$A[%d,]` has nonzero entries where `init$Gam[,%d]` is FALSE.", l, l))
+      }
+    }
+  }
+
+  # ups2 (Np x P), strictly positive -- passed through to mcmcfn's ups2_init argument
+  ups2_init <- get_init("ups2")
+  if (!is.null(ups2_init)) {
+    .bayesclint_check_matrix_dim(ups2_init, Np, P, "ups2")
+    if (any(ups2_init <= 0)) {
+      stop("`init$ups2` must be strictly positive (it is a variance).")
+    }
+  }
+
+  ptm <- proc.time()[3]
 
   results <- mcmcfn(n = as.integer(n), P = as.integer(P), r = as.integer(r), Np = as.integer(Np), datasets = datasets, IndVar = as.integer(IndicVar), nbrsample = as.integer(nbrsample),
                     burninsample = as.integer(burnin), CompoSelMean = as.double(rep(0,r)), VarSelMean = as.double(rep(0,r*P)), VarSelMeanGlobal = as.double(rep(0,P)),
                     priorcompsel = c(1, 1), probvarsel = as.double(probvarsel),
-                    C = C, EstMat1 = matrix(rnorm(r*C), nrow = r, ncol = C),
-                    EstMat2 = diag(r),
+                    C = C, EstMat1 = EstMat1,
+                    EstMat2 = EstMat2,
                     EstIMat1 = EstIMat1,
                     K = K, EstIMat2 = EstIMat2,
-                    EstMat3 = matrix(runif(C*K), nrow = C, ncol = K),
+                    EstMat3 = EstMat3,
                     Wtriplet_list = Wtriplet_list, Wbegfin_list = Wbegfin_list,
-                    beta = rep(1, Np), interp_coef_mat = interp_coef_mat, chainNbr = chainNbr, streamline = T);
+                    beta = beta_vec, interp_coef_mat = interp_coef_mat, chainNbr = chainNbr, streamline = T,
+                    U_init = U_init, A_init = A_init, rhoest_init = rhoest_init, Gam_init = Gam_init,
+                    ups2_init = ups2_init);
 
   timing <- proc.time()[3] - ptm
 

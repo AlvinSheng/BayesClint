@@ -13,8 +13,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // mcmcfn
-Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int IndVar, int nbrsample, int burninsample, arma::vec CompoSelMean, arma::vec VarSelMean, arma::vec VarSelMeanGlobal, arma::vec priorcompsel, double probvarsel, int C, arma::mat EstMat1, arma::mat EstMat2, arma::field<arma::ivec> EstIMat1, int K, arma::field<arma::ivec> EstIMat2, arma::mat EstMat3, arma::field<arma::imat> Wtriplet_list, arma::field<arma::imat> Wbegfin_list, arma::vec beta, arma::mat interp_coef_mat, int chainNbr, bool streamline);
-RcppExport SEXP _BayesClint_mcmcfn(SEXP nSEXP, SEXP PSEXP, SEXP rSEXP, SEXP NpSEXP, SEXP datasetsSEXP, SEXP IndVarSEXP, SEXP nbrsampleSEXP, SEXP burninsampleSEXP, SEXP CompoSelMeanSEXP, SEXP VarSelMeanSEXP, SEXP VarSelMeanGlobalSEXP, SEXP priorcompselSEXP, SEXP probvarselSEXP, SEXP CSEXP, SEXP EstMat1SEXP, SEXP EstMat2SEXP, SEXP EstIMat1SEXP, SEXP KSEXP, SEXP EstIMat2SEXP, SEXP EstMat3SEXP, SEXP Wtriplet_listSEXP, SEXP Wbegfin_listSEXP, SEXP betaSEXP, SEXP interp_coef_matSEXP, SEXP chainNbrSEXP, SEXP streamlineSEXP) {
+Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int IndVar, int nbrsample, int burninsample, arma::vec CompoSelMean, arma::vec VarSelMean, arma::vec VarSelMeanGlobal, arma::vec priorcompsel, double probvarsel, int C, arma::mat EstMat1, arma::mat EstMat2, arma::field<arma::ivec> EstIMat1, int K, arma::field<arma::ivec> EstIMat2, arma::mat EstMat3, arma::field<arma::imat> Wtriplet_list, arma::field<arma::imat> Wbegfin_list, arma::vec beta, arma::mat interp_coef_mat, int chainNbr, bool streamline, Rcpp::Nullable<Rcpp::List> U_init, Rcpp::Nullable<Rcpp::NumericMatrix> A_init, Rcpp::Nullable<Rcpp::LogicalVector> rhoest_init, Rcpp::Nullable<Rcpp::LogicalMatrix> Gam_init, Rcpp::Nullable<Rcpp::NumericMatrix> ups2_init);
+RcppExport SEXP _BayesClint_mcmcfn(SEXP nSEXP, SEXP PSEXP, SEXP rSEXP, SEXP NpSEXP, SEXP datasetsSEXP, SEXP IndVarSEXP, SEXP nbrsampleSEXP, SEXP burninsampleSEXP, SEXP CompoSelMeanSEXP, SEXP VarSelMeanSEXP, SEXP VarSelMeanGlobalSEXP, SEXP priorcompselSEXP, SEXP probvarselSEXP, SEXP CSEXP, SEXP EstMat1SEXP, SEXP EstMat2SEXP, SEXP EstIMat1SEXP, SEXP KSEXP, SEXP EstIMat2SEXP, SEXP EstMat3SEXP, SEXP Wtriplet_listSEXP, SEXP Wbegfin_listSEXP, SEXP betaSEXP, SEXP interp_coef_matSEXP, SEXP chainNbrSEXP, SEXP streamlineSEXP, SEXP U_initSEXP, SEXP A_initSEXP, SEXP rhoest_initSEXP, SEXP Gam_initSEXP, SEXP ups2_initSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -44,13 +44,18 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< arma::mat >::type interp_coef_mat(interp_coef_matSEXP);
     Rcpp::traits::input_parameter< int >::type chainNbr(chainNbrSEXP);
     Rcpp::traits::input_parameter< bool >::type streamline(streamlineSEXP);
-    rcpp_result_gen = Rcpp::wrap(mcmcfn(n, P, r, Np, datasets, IndVar, nbrsample, burninsample, CompoSelMean, VarSelMean, VarSelMeanGlobal, priorcompsel, probvarsel, C, EstMat1, EstMat2, EstIMat1, K, EstIMat2, EstMat3, Wtriplet_list, Wbegfin_list, beta, interp_coef_mat, chainNbr, streamline));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::List> >::type U_init(U_initSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericMatrix> >::type A_init(A_initSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::LogicalVector> >::type rhoest_init(rhoest_initSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::LogicalMatrix> >::type Gam_init(Gam_initSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericMatrix> >::type ups2_init(ups2_initSEXP);
+    rcpp_result_gen = Rcpp::wrap(mcmcfn(n, P, r, Np, datasets, IndVar, nbrsample, burninsample, CompoSelMean, VarSelMean, VarSelMeanGlobal, priorcompsel, probvarsel, C, EstMat1, EstMat2, EstIMat1, K, EstIMat2, EstMat3, Wtriplet_list, Wbegfin_list, beta, interp_coef_mat, chainNbr, streamline, U_init, A_init, rhoest_init, Gam_init, ups2_init));
     return rcpp_result_gen;
 END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_BayesClint_mcmcfn", (DL_FUNC) &_BayesClint_mcmcfn, 26},
+    {"_BayesClint_mcmcfn", (DL_FUNC) &_BayesClint_mcmcfn, 31},
     {NULL, NULL, 0}
 };
 
