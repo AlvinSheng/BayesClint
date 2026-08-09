@@ -1,6 +1,22 @@
 #include <RcppArmadillo.h>
 #include <RcppGSL.h>
 // [[Rcpp::depends(RcppArmadillo, RcppGSL)]]
+#include <gsl/gsl_blas.h>
+// ---- Feature-selection speedup: the r x r matrix U^T U and the vectors U^T X, X^T X that
+//      logGausQuadForm needs for every gene are FIXED during a SampleGammaRho sweep. Instead of
+//      re-summing them over all n cells inside each of the ~2*P*r calls, precompute them once per
+//      sweep (per sample m) and look them up. Byte-equivalent results (up to fp rounding); the
+//      per-cell work drops from O(calls * n) to O(n) per sweep. Set BC_NO_OPTA=1 to force the
+//      original per-call path (escape hatch / cross-check).
+static bool    g_pc_on = false;   // fast-path active for the current sweep
+static int     g_Np    = 0;
+static int*    g_nm    = 0;        // per-sample cell counts (set in mcmcfn)
+static double* g_pcUtU = 0;       // Np * r * r : per-sample U_m^T U_m
+static double* g_pcUtX = 0;       // Np * r * p : per-sample U_m^T Xstar_m
+static double* g_pcXSq = 0;       // p          : sum over ALL cells of Xstar_ij^2
+static double* g_pcC   = 0;       // Np * p     : c_mj = ups2_scaling(rowstart_m, j)
+static int     g_pc_r  = 0, g_pc_P = 0;
+static bool    g_use_opta = true; // BC_NO_OPTA=1 disables the fast path; read once per mcmcfn call
 
 #include <stdio.h>
 #include <string.h>
@@ -178,37 +194,60 @@ void logGausQuadForm(int j,int r, int n,int p,double ** Tau, double ** U,double 
     gsl_vector_view work1_view = gsl_vector_subvector(scratch.work1_full, 0, nx1);
     gsl_vector *work1 = &work1_view.vector;
     double * Sigma1 = scratch.Sigma1;
-    for (s=0;s<nx1;s++){
-      for (s1=0;s1<=s;s1++){
-        double a=0;
-        for (i=0;i<n;i++){
-          a+=U[i][NZ1[s]]*U[i][NZ1[s1]];
+    if (g_pc_on) {                                    // fast path: Sigma1 = sum_m c_mj^2 * (U_m^T U_m) + diag(1/tau), from the precomputed U_m^T U_m
+      for (s=0;s<nx1;s++){
+        for (s1=0;s1<=s;s1++){
+          double acc=0;
+          for (int m=0;m<g_Np;m++){ double c=g_pcC[(size_t)m*g_pc_P+j]; acc += c*c*g_pcUtU[((size_t)m*g_pc_r+NZ1[s])*g_pc_r+NZ1[s1]]; }
+          Sigma1[s*nx1+s1]=Sigma1[s1*nx1+s]=acc;
         }
-        Sigma1[s*nx1+s1]=Sigma1[s1*nx1+s]=a;
-
+        Sigma1[s*nx1+s]+=(1.0/Tau[NZ1[s]][j]);
       }
-      Sigma1[s*nx1+s]+=(1.0/Tau[NZ1[s]][j]);
+    } else {                                          // original path: re-sum U^T U over all n cells
+      for (s=0;s<nx1;s++){
+        for (s1=0;s1<=s;s1++){
+          double a=0;
+          for (i=0;i<n;i++){
+            a+=U[i][NZ1[s]]*U[i][NZ1[s1]];
+          }
+          Sigma1[s*nx1+s1]=Sigma1[s1*nx1+s]=a;
+        }
+        Sigma1[s*nx1+s]+=(1.0/Tau[NZ1[s]][j]);
+      }
     }
     gsl_matrix_view m1  = gsl_matrix_view_array (Sigma1, nx1,nx1);
 
     gsl_linalg_cholesky_decomp (&m1.matrix);
-    gsl_vector *xi = scratch.xi;
-    for (i = 0; i < n; i++) {
-      gsl_vector_set (xi, i, X[i][j]/sqrt(s2));
-    }
-
     gsl_vector_view y_view = gsl_vector_subvector(scratch.y_full, 0, nx1);
     gsl_vector *y = &y_view.vector;
     double sumT=0;
-    for (s=0;s<nx1;s++){
-      double a=0;
-      sumT+=log(Tau[NZ1[s]][j]);
-      for (i=0;i<n;i++){
-        a+=U[i][NZ1[s]]*X[i][j]/sqrt(s2);
+    if (g_pc_on) {                                    // fast path: y[s] = (1/sqrt(s2)) * sum_m c_mj * (U_m^T Xstar_m)[s][j]
+      double isq = 1.0/sqrt(s2);
+      for (s=0;s<nx1;s++){
+        sumT+=log(Tau[NZ1[s]][j]);
+        double acc=0;
+        for (int m=0;m<g_Np;m++){ double c=g_pcC[(size_t)m*g_pc_P+j]; acc += c*g_pcUtX[((size_t)m*g_pc_r+NZ1[s])*g_pc_P + j]; }
+        gsl_vector_set(y, s, isq*acc);
       }
-      gsl_vector_set (y, s, a);
+    } else {                                          // original path: re-sum U^T X over all n cells
+      gsl_vector *xi = scratch.xi;
+      for (i = 0; i < n; i++) gsl_vector_set (xi, i, X[i][j]/sqrt(s2));
+      for (s=0;s<nx1;s++){
+        double a=0;
+        sumT+=log(Tau[NZ1[s]][j]);
+        for (i=0;i<n;i++) a+=U[i][NZ1[s]]*X[i][j]/sqrt(s2);
+        gsl_vector_set (y, s, a);
+      }
+      logmultigaussianT(scratch.xi, y, &m1.matrix, &result, &quadF, work1);
     }
-    logmultigaussianT(xi, y,  &m1.matrix,&result,&quadF, work1);
+    if (g_pc_on) {                                    // fast path: marginal likelihood with precomputed X_j^T X_j
+      for (s=0;s<nx1;s++) gsl_vector_set(work1, s, gsl_vector_get(y,s));
+      gsl_blas_dtrsv(CblasLower, CblasNoTrans, CblasNonUnit, &m1.matrix, work1);
+      double wq=0; gsl_blas_ddot(work1, work1, &wq);
+      quadF = (g_pcXSq[j]/s2) - wq;
+      double logdet=0; for (s=0;s<nx1;s++) logdet += log(gsl_matrix_get(&m1.matrix,s,s));
+      result = -0.5*quadF - logdet - 0.5*n*log(2.0*M_PI);
+    }
     result=result-0.5*sumT-(n/2.0)*log(s2);
     // no gsl_vector_free/free calls here -- all buffers are owned by scratch and reused across calls
   } else {
@@ -221,7 +260,6 @@ void logGausQuadForm(int j,int r, int n,int p,double ** Tau, double ** U,double 
 
   *quadForm=quadF;
   *loggauss=result;
-
 }
 
 
@@ -290,6 +328,38 @@ void SampleGammaRho(gsl_rng * rr,int r, int n,int IndVar,int p, bool * rho,doubl
         }
       }
     }
+
+    if (g_use_opta) {                  // BC_NO_OPTA=1 (read once in mcmcfn) forces the ORIGINAL per-call path
+    // ---- opt-A (multi-sample): per-sample U_m^T U_m + per-(sample,gene) scalar c_mj ----
+    if (g_pcUtU==0 || g_pc_P!=p || g_pc_r!=r) {
+      free(g_pcUtU); free(g_pcUtX); free(g_pcXSq); free(g_pcC);
+      g_pcUtU = (double*)malloc((size_t)g_Np*r*r*sizeof(double));
+      g_pcUtX = (double*)malloc((size_t)g_Np*r*p*sizeof(double));
+      g_pcXSq = (double*)malloc((size_t)p*sizeof(double));
+      g_pcC   = (double*)malloc((size_t)g_Np*p*sizeof(double));
+      g_pc_P = p; g_pc_r = r;
+    }
+    {
+      int rstart = 0;
+      for (int m=0; m<g_Np; m++){
+        int rend = rstart + g_nm[m];              // sample m owns cells [rstart, rend)
+        double* UtU_m = g_pcUtU + (size_t)m*r*r;
+        double* UtX_m = g_pcUtX + (size_t)m*r*p;
+        for (int a=0;a<r;a++)
+          for (int b=0;b<=a;b++){
+            double acc=0; for (i=rstart;i<rend;i++) acc += U[i][a]*U[i][b];
+            UtU_m[a*r+b]=UtU_m[b*r+a]=acc;
+          }
+        for (j=0;j<p;j++){
+          for (int a=0;a<r;a++){ double h=0; for (i=rstart;i<rend;i++) h += U[i][a]*X[i][j]; UtX_m[a*p+j]=h; }
+          g_pcC[(size_t)m*p + j] = ups2_scaling(rstart, j);   // c_mj (constant over cells within sample m)
+        }
+        rstart = rend;
+      }
+      for (j=0;j<p;j++){ double sq=0; for (i=0;i<n;i++) sq += X[i][j]*X[i][j]; g_pcXSq[j]=sq; }
+    }
+    g_pc_on = true;
+    }  // end BC_NO_OPTA guard
 
     for (l=0;l<r;l++){
       double logq=0;
@@ -455,6 +525,7 @@ void SampleGammaRho(gsl_rng * rr,int r, int n,int IndVar,int p, bool * rho,doubl
   }
   // UstarByFeature, rhonew, Gamnew, quadForm1, loggausnew1 are all owned by the caller-supplied scratch
   // struct and reused across calls -- nothing to free here.
+  g_pc_on = false;   // opt-A: turn the fast path off so the next iteration's prep call uses the original path
 }
 
 
@@ -781,6 +852,12 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
   
   
   int nsum = arma::sum(n);
+  // expose per-sample cell counts for the per-sample sufficient-stat factoring in logGausQuadForm
+  g_use_opta = (getenv("BC_NO_OPTA") == 0);   // read the escape-hatch env once for the whole run
+  g_Np = Np;
+  if (g_nm) free(g_nm);
+  g_nm = (int*)malloc((size_t)Np*sizeof(int));
+  for (int gm=0; gm<Np; gm++) g_nm[gm] = (int)n[gm];
   double ** Xstar=dmatrix(0, nsum-1, 0, P-1);
   arma::mat Xstar_arma; // only used for the loadings matrix A update
   double ** Ucat = rbind_array(U, Np, n, r); // From this point on, U is no longer updated
@@ -930,7 +1007,7 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
   
   
   //////// Begin MCMC
-  
+
   for (t=0;t<n_iter;t++){
 
     // Sampling q, the Bernoulli probability for rho
@@ -1209,12 +1286,12 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
       temperature = (t + 1) / burninsample;
       
     }
-    
+
   }
   printf("\n");
-  
-  
-  
+
+
+
   //////// Post MCMC loop things
   
   for (l=0;l<r;l++){
@@ -1249,7 +1326,10 @@ Rcpp::List mcmcfn(arma::vec n, int P, int r, int Np, arma::mat datasets, int Ind
   free_dmatrix(Xstar, 0, nsum-1, 0, P-1);
   free_dmatrix(Ucat, 0, nsum-1, 0, r-1);
 
-
+  // release the feature-selection precompute buffers (reallocated per run in SampleGammaRho)
+  free(g_pcUtU); free(g_pcUtX); free(g_pcXSq); free(g_pcC); free(g_nm);
+  g_pcUtU = g_pcUtX = g_pcXSq = g_pcC = 0; g_nm = 0;
+  g_pc_P = g_pc_r = 0; g_pc_on = false;
 
   // Return all of the intermediary values
   
